@@ -1,0 +1,12 @@
+{
+  "name": "n8n-lead-management-automation",
+  "private": true,
+  "description": "Business logic of the n8n lead queue (parsing, claim winner, reminders, digest) with unit tests",
+  "license": "UNLICENSED",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,3883 @@
+{
+  "name": "Lead Tracking · Lead Queue",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "f1d20b64-49c7-44b5-a353-66494533b188",
+      "name": "Telegram: повідомлення та кнопки",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        304
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000001",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const CFG = { chatId: '<TELEGRAM_GROUP_CHAT_ID>', topicSite: 3, topicInstagram: 4, topicDigest: 5, topicAlerts: 6, tz: 'Europe/Kyiv', mode: 'off' };\nconst TEAM = new Set(['<TEAM_MEMBER_TELEGRAM_ID_1>', '<TEAM_MEMBER_TELEGRAM_ID_2>']);\nconst SERV = { a: 'Автоматизація процесів', b: 'Telegram-бот', c: 'Лендінг / сайт', d: 'Консультація' };\nconst TOOL = { a: 'Таблиці (Excel, Google Sheets)', b: 'CRM', c: 'Месенджери і блокноти', d: 'Поки ніде' };\nconst WHEN = { a: 'Якнайшвидше', b: 'Цього місяця', c: 'Поки вивчаю варіанти' };\nconst START_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst START_TTL = 7 * 24 * 3600000;\nconst START_MAX = 500;\nconst MAX_IN = 1500;\nconst sdata = $getWorkflowStaticData('global');\nfunction readStartCode(chatId) {\n  try {\n    const rec = sdata.startCodes && sdata.startCodes[chatId];\n    if (rec && typeof rec.code === 'string' && START_RE.test(rec.code) && Date.now() - rec.t < START_TTL) return rec.code;\n  } catch (err) { /* fall through to default */ }\n  return 'site';\n}\nfunction saveStartCode(chatId, code) {\n  try {\n    const now = Date.now();\n    const map = (sdata.startCodes && typeof sdata.startCodes === 'object' && !Array.isArray(sdata.startCodes)) ? sdata.startCodes : {};\n    if (code) map[chatId] = { code, t: now }; else delete map[chatId];\n    for (const k of Object.keys(map)) { const rec = map[k]; if (!rec || typeof rec.t !== 'number' || now - rec.t > START_TTL) delete map[k]; }\n    const keys = Object.keys(map);\n    if (keys.length > START_MAX) {\n      keys.sort((a, b) => map[a].t - map[b].t);\n      for (const k of keys.slice(0, keys.length - START_MAX)) delete map[k];\n    }\n    sdata.startCodes = map;\n  } catch (err) { /* never block the bot because of attribution */ }\n}\nconst BAD = new Set([8232, 8233, 8206, 8207, 8234, 8235, 8236, 8237, 8238, 8294, 8295, 8296, 8297, 1564, 8203, 8204, 8288, 65279]);\nconst clean = (s) => Array.from(String(s || '')).map((ch) => { const c = ch.codePointAt(0); return (c <= 31 || (c >= 127 && c <= 159) || BAD.has(c)) ? ' ' : ch; }).join('').replace(/(?:https?:\\/\\/|t\\.me\\/|tg:\\/\\/)\\S+/gi, '[link]').replace(/\\s+/g, ' ').trim().slice(0, 100);\nconst cleanText = (s) => Array.from(String(s == null ? '' : s)).map((ch) => { const c = ch.codePointAt(0); if (c === 10) return ch; if (c === 13) return ''; return (c <= 31 || (c >= 127 && c <= 159) || BAD.has(c)) ? ' ' : ch; }).join('').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\nfunction isDone(id) {\n  try { const m = sdata.relayDone; return !!(m && typeof m === 'object' && typeof m[id] === 'number' && Date.now() - m[id] < 3600000); } catch (err) { return false; }\n}\nfunction floodCheck(id) {\n  const now = Date.now();\n  let ok = true;\n  let notice = false;\n  try {\n    const all = (sdata.relayFlood && typeof sdata.relayFlood === 'object' && !Array.isArray(sdata.relayFlood)) ? sdata.relayFlood : {};\n    const rec = (all[id] && Array.isArray(all[id].ts)) ? all[id] : { ts: [], notice: 0 };\n    rec.ts = rec.ts.filter((t) => typeof t === 'number' && now - t < 86400000);\n    const recent = rec.ts.filter((t) => now - t < 600000).length;\n    if (recent >= 5 || rec.ts.length >= 30) {\n      ok = false;\n      if (!(typeof rec.notice === 'number' && now - rec.notice < 600000)) { rec.notice = now; notice = true; }\n    } else {\n      rec.ts.push(now);\n    }\n    all[id] = rec;\n    const last = (r) => Math.max(0, r && typeof r.notice === 'number' ? r.notice : 0, ...((r && Array.isArray(r.ts)) ? r.ts : []));\n    for (const k of Object.keys(all)) { if (now - last(all[k]) > 86400000) delete all[k]; }\n    const keys = Object.keys(all);\n    if (keys.length > 500) {\n      keys.sort((a, b) => last(all[a]) - last(all[b]));\n      for (const k of keys.slice(0, keys.length - 500)) delete all[k];\n    }\n    sdata.relayFlood = all;\n  } catch (err) { ok = true; notice = false; }\n  return { ok, notice };\n}\nfunction preEntities(message) {\n  const list = Array.isArray(message && message.entities) ? message.entities : [];\n  return list.filter((e) => e && e.type === 'pre' && Number.isInteger(e.offset) && Number.isInteger(e.length) && e.offset >= 0 && e.length > 0).slice(0, 10).map((e) => ({ offset: e.offset, length: e.length }));\n}\nfunction parseCallback(data) {\nif (typeof data !== 'string') return null;\nconst match = /^(take|dup|done):([A-Za-z0-9-]{1,24})$/.exec(data);\nreturn match ? { action: match[1], leadId: match[2] } : null;\n}\nconst u = $input.first().json;\nconst isTest = $execution.mode === 'test';\nconst sample = u.__sample === true && isTest;\nconst sampleDialog = u.__sample === 'dialog' && isTest;\nconst updateId = (typeof u.update_id === 'number') ? u.update_id : null;\nconst q = u.callback_query;\nconst msg = u.message;\n// 1. callbacks\nif (q && q.message && q.message.chat && q.message.chat.type === 'private') {\n  if (CFG.mode !== 'quiz') return [];\n  const mm = /^v([123]):([a-d])(?::([a-d]))?(?::([a-d]))?$/.exec(q.data || '');\n  if (!mm) return [];\n  const n = Number(mm[1]);\n  const a = mm[2], b = mm[3], c = mm[4];\n  const from = q.from || {};\n  const nm = clean([from.first_name, from.last_name].filter(Boolean).join(' ') || from.username) || 'Відвідувач';\n  const contact = from.username ? '@' + from.username : 'tg://user?id=' + from.id;\n  const base = { route: 'visitor_cb', visitorChatId: String(q.message.chat.id), visitorMessageId: q.message.message_id, callbackId: q.id, hasUsername: !!from.username };\n  if (n === 1 && SERV[a] && b === undefined) return [{ json: Object.assign({}, base, { step: 'q2', s: a }) }];\n  if (n === 2 && SERV[a] && TOOL[b] && c === undefined) return [{ json: Object.assign({}, base, { step: 'q3', s: a, t: b }) }];\n  if (n === 3 && SERV[a] && TOOL[b] && WHEN[c]) {\n    const leadText = ['Імʼя: ' + nm, 'Контакт: ' + contact, 'Послуга: ' + SERV[a], 'Повідомлення: Через Telegram-бота з сайту', 'Облік зараз: ' + TOOL[b], 'Старт: ' + WHEN[c]].join('\\n');\n    return [{ json: Object.assign({}, base, { step: 'final', text: leadText, source: 'site', receivedAt: new Date().toISOString(), chatId: CFG.chatId, threadId: CFG.topicSite, startCode: readStartCode(base.visitorChatId) }) }];\n  }\n  return [];\n}\nif (q) {\n  const cb = parseCallback(q.data);\n  const chat = q.message && q.message.chat;\n  if (!cb || !chat || String(chat.id) !== CFG.chatId) return [];\n  const from = q.from || {};\n  if (from.is_bot || !TEAM.has(String(from.id))) return [{ json: { route: 'callback_denied', callbackId: q.id } }];\n  const cardText = String(q.message.text || '');\n  if (!cardText.includes('Заявка: ' + cb.leadId)) return [];\n  const userName = from.username ? '@' + from.username : [from.first_name, from.last_name].filter(Boolean).join(' ');\n  return [{ json: { route: 'callback', action: cb.action, leadId: cb.leadId, callbackId: q.id, userId: from.id, userName, clickAt: new Date().toISOString(), chatId: String(chat.id), messageId: q.message.message_id, originalText: q.message.text || '', entities: preEntities(q.message) } }];\n}\n// 2. private chats (visitors)\nif (msg && ((msg.chat && msg.chat.type === 'private') || sampleDialog)) {\n  if (msg.from && msg.from.is_bot) return [];\n  const visitorChatId = String(msg.chat.id);\n  if (CFG.mode === 'off' && !sampleDialog && !TEAM.has(String(msg.from && msg.from.id))) {\n    const offFlood = floodCheck(visitorChatId);\n    return offFlood.ok ? [{ json: { route: 'visitor_hint', visitorChatId, hintText: 'Цей бот зараз не приймає звернення. Напишіть напряму: @your_contact' } }] : [];\n  }\n  if (CFG.mode === 'quiz' && !sampleDialog) {\n    if (typeof msg.text !== 'string') return [];\n    const mc = /^\\/(\\w+)(?:@\\w+)?(?:\\s|$)/.exec(msg.text.trim());\n    if (mc && mc[1].toLowerCase() !== 'start') return [];\n    if (mc && mc[1].toLowerCase() === 'start') {\n      const sp = /^\\/start(?:@\\w+)?[ \\t]+(\\S.*)$/i.exec(msg.text.trim());\n      const payload = sp ? sp[1].trim() : '';\n      saveStartCode(visitorChatId, payload ? (START_RE.test(payload) ? payload : 'other') : '');\n    }\n    return [{ json: { route: 'visitor_start', visitorChatId } }];\n  }\n  const hint = (hintText) => [{ json: { route: 'visitor_hint', visitorChatId, hintText } }];\n  const flood = floodCheck(visitorChatId);\n  if (!flood.ok) return flood.notice ? hint('Забагато повідомлень поспіль. Зачекайте кілька хвилин і напишіть ще раз.') : [];\n  if (typeof msg.text !== 'string') return hint('Поки що я приймаю лише текст. Опишіть задачу словами, будь ласка.');\n  const mc = /^\\/(\\w+)(?:@\\w+)?(?:\\s|$)/.exec(msg.text.trim());\n  if (mc && mc[1].toLowerCase() === 'start') {\n    const sp = /^\\/start(?:@\\w+)?[ \\t]+(\\S.*)$/i.exec(msg.text.trim());\n    const payload = sp ? sp[1].trim() : '';\n    saveStartCode(visitorChatId, payload ? (START_RE.test(payload) ? payload : 'other') : '');\n    return [{ json: { route: 'relay_start', visitorChatId } }];\n  }\n  if (mc) return hint('Пишіть, будь ласка, без «/»: просто опишіть задачу звичайним повідомленням.');\n  if (updateId !== null && isDone(updateId)) return [];\n  let text = cleanText(msg.text);\n  if (!text) return [];\n  let truncated = false;\n  const chars = Array.from(text);\n  if (chars.length > MAX_IN) { text = chars.slice(0, MAX_IN).join('') + ' … [скорочено]'; truncated = true; }\n  const from = msg.from || {};\n  const name = clean([from.first_name, from.last_name].filter(Boolean).join(' ') || from.username) || 'Відвідувач';\n  const username = (typeof from.username === 'string' && /^[A-Za-z0-9_]{3,32}$/.test(from.username)) ? from.username : '';\n  const userId = /^\\d{1,15}$/.test(String(from.id)) ? String(from.id) : visitorChatId;\n  return [{ json: { route: 'relay_in', updateId, visitorChatId, userId, name, username, text, truncated, visitorMessageId: msg.message_id, startCode: readStartCode(visitorChatId), receivedAt: new Date().toISOString() } }];\n}\n// 3. team group\nif (!msg || typeof msg.text !== 'string' || (msg.from && msg.from.is_bot)) return [];\nif (!msg.chat || (!sample && String(msg.chat.id) !== CFG.chatId)) return [];\nconst fr = msg.from || {};\nif (!sample && (msg.sender_chat || msg.forward_origin || msg.forward_date || msg.via_bot || msg.is_automatic_forward || !TEAM.has(String(fr.id)))) return [];\nconst text = msg.text.trim();\nconst thread = msg.message_thread_id ? Number(msg.message_thread_id) : 0;\nconst m = /^\\/(\\w+)(?:@\\w+)?(?:\\s|$)/.exec(text);\nconst cmd = m ? m[1].toLowerCase() : '';\nif (cmd === 'help' || cmd === 'start') return [{ json: { route: 'help', chatId: CFG.chatId, threadId: thread } }];\n// reply to a card or a continuation in the site topic goes back to the visitor\nconst rt = msg.reply_to_message;\nif (CFG.mode !== 'quiz' && !cmd && thread === CFG.topicSite && rt && typeof rt.message_id === 'number' && rt.message_id !== thread) {\n  if (updateId !== null && isDone(updateId)) return [];\n  const reply = String(msg.text).replace(/\\r\\n?/g, '\\n').trim().slice(0, 4000);\n  if (!reply) return [];\n  return [{ json: { route: 'relay_out', updateId, chatId: CFG.chatId, threadId: thread, replyToId: rt.message_id, pavloMessageId: msg.message_id, text: reply } }];\n}\nconst isInstagram = CFG.topicInstagram && thread === CFG.topicInstagram;\nif (cmd && cmd !== 'lead') return [];\nif (cmd === 'lead' || isInstagram || sample) {\n  const source = isInstagram ? 'instagram' : (sample ? 'site' : 'manual');\n  const target = isInstagram ? thread : (sample && thread ? thread : CFG.topicSite);\n  return [{ json: { route: 'lead', text: text, source, receivedAt: new Date((msg.date || Date.now() / 1000) * 1000).toISOString(), chatId: CFG.chatId, threadId: target, replyTo: msg.message_id } }];\n}\nreturn [];\n"
+      },
+      "id": "f4686e87-3034-4d54-855e-34cd81f4c8e0",
+      "name": "Маршрутизатор",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "callback"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "кнопка"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "lead"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "заявка"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "help"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "довідка"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "visitor_start"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "відвідувач start"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "visitor_cb"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "відвідувач кнопка"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e6e68a62-a55f-4f26-ba34-57a75f3e5859",
+      "name": "Що надійшло",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        768,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<LEADS_SPREADSHEET_ID>"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Взяття"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $json.leadId }}",
+            "action": "={{ $json.action }}",
+            "user_id": "={{ $json.userId }}",
+            "user_name": "={{ $json.userName }}",
+            "click_at": "={{ DateTime.fromISO($json.clickAt).setZone('Europe/Kyiv').toFormat('yyyy-MM-dd HH:mm:ss') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "lead_id",
+              "id": "lead_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "action",
+              "id": "action",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "user_id",
+              "id": "user_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "user_name",
+              "id": "user_name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "click_at",
+              "id": "click_at",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "995b114a-ed4f-4fd3-8cf3-a4d14290952a",
+      "name": "Журнал: записати дію",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1024,
+        112
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "",
+          "name": "<YOUR_GOOGLEAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<LEADS_SPREADSHEET_ID>"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Взяття"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "lead_id",
+              "lookupValue": "={{ $(\"Маршрутизатор\").first().json.leadId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f9eb7980-b7fa-496e-99ed-94729afa27af",
+      "name": "Прочитати взяття по заявці",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1280,
+        112
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "",
+          "name": "<YOUR_GOOGLEAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const CFG = { chatId: '<TELEGRAM_GROUP_CHAT_ID>', topicSite: 3, topicInstagram: 4, topicDigest: 5, topicAlerts: 6, tz: 'Europe/Kyiv' };\nfunction toIso(v) {\nif (typeof v !== 'string') return v;\nconst m = /^(\\d{4})-(\\d{2})-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})$/.exec(v.trim());\nif (!m) return v;\nconst guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);\nconst off = (ms) => { const p = new Intl.DateTimeFormat('en-US', { timeZone: CFG.tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms)); const g = (t) => Number(p.find((x) => x.type === t).value); return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - ms; };\nreturn new Date(guess - off(guess - off(guess))).toISOString();\n}\nfunction resolveClaim(claimRows, leadId) {\nlet winner = null;\nlet attempts = 0;\nfor (const row of claimRows) {\nif (row.leadId !== leadId || row.action !== 'take') continue;\nconst rowIndex = Number(row.rowIndex);\nif (!Number.isSafeInteger(rowIndex) || rowIndex < 1) continue;\nattempts += 1;\nif (winner === null || rowIndex < winner.rowIndex) {\nconst { userId, userName, clickAt } = row;\nwinner = { userId, userName, clickAt, rowIndex };\n}\n}\nreturn {\nwinner,\nattempts,\nisFirst: (userId) => winner?.userId != null && userId != null && String(winner.userId) === String(userId),\n};\n}\nconst click = $('Маршрутизатор').first().json;\nconst rows = $input.all().map((it) => ({ rowIndex: it.json.row_number, leadId: it.json.lead_id, action: it.json.action, userId: it.json.user_id, userName: it.json.user_name, clickAt: toIso(it.json.click_at) }));\nconst esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);\n// the card is rebuilt from plain text, so the <pre> blocks of visitor text are restored from the original entities\nconst orig = String(click.originalText);\nconst nl = orig.indexOf('\\n');\nconst base = nl === -1 ? orig.length + 1 : nl + 1;\nconst ents = (Array.isArray(click.entities) ? click.entities : []).filter((e) => e && Number.isInteger(e.offset) && Number.isInteger(e.length) && e.offset >= base && e.length > 0 && e.offset + e.length <= orig.length).sort((a, b) => a.offset - b.offset);\nlet rest = '';\nlet cur = base;\nfor (const e of ents) {\n  if (e.offset < cur) continue;\n  rest += esc(orig.slice(cur, e.offset)) + '<pre>' + esc(orig.slice(e.offset, e.offset + e.length)) + '</pre>';\n  cur = e.offset + e.length;\n}\nrest += esc(orig.slice(cur));\nconst hm = (iso) => new Date(iso).toLocaleTimeString('uk-UA', { timeZone: CFG.tz, hour: '2-digit', minute: '2-digit' });\nlet mode = 'closed';\nlet answer = '';\nlet status = '';\nif (click.action === 'take') {\n  const r = resolveClaim(rows, click.leadId);\n  if (r.isFirst(click.userId)) { mode = 'taken'; answer = 'Ви взяли заявку'; }\n  else { mode = 'lost'; answer = 'Вже взяв: ' + (r.winner ? r.winner.userName : '?'); }\n  status = r.winner ? 'В роботі · ' + r.winner.userName + ' · ' + hm(r.winner.clickAt) : '';\n} else if (click.action === 'dup') {\n  answer = 'Позначено як дубль/спам'; status = 'Дубль/спам · ' + click.userName + ' · ' + hm(click.clickAt);\n} else {\n  answer = 'Позначено: відповів'; status = 'Відповів · ' + click.userName + ' · ' + hm(click.clickAt);\n}\nreturn [{ json: { mode, answer, newText: esc(status) + '\\n' + rest, callbackId: click.callbackId, chatId: click.chatId, messageId: click.messageId, leadId: click.leadId } }];"
+      },
+      "id": "74b14cd3-ff8d-4a5c-8617-6ccfd7cd0cfb",
+      "name": "Визначити переможця",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackId }}",
+        "additionalFields": {
+          "text": "={{ $json.answer }}"
+        }
+      },
+      "id": "5821260a-1937-413f-8239-e4aba81f6058",
+      "name": "Відповісти на натискання",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1808,
+        112
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000002",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $(\"Визначити переможця\").first().json.mode }}",
+                    "rightValue": "taken",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "в роботі"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $(\"Визначити переможця\").first().json.mode }}",
+                    "rightValue": "closed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "закрита"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5ed89c69-cedb-442c-aa1b-26ab5c72f044",
+      "name": "Що оновити в картці",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2064,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $(\"Визначити переможця\").first().json.chatId }}",
+        "messageId": "={{ $(\"Визначити переможця\").first().json.messageId }}",
+        "replyMarkup": "inlineKeyboard",
+        "text": "={{ $(\"Визначити переможця\").first().json.newText }}",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Відповів",
+                    "additionalFields": {
+                      "callback_data": "=done:{{ $(\"Визначити переможця\").first().json.leadId }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "28f73c31-81ad-4cf8-95b4-432e2214abd8",
+      "name": "Картка: в роботі",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2320,
+        32
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000003",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $(\"Визначити переможця\").first().json.chatId }}",
+        "messageId": "={{ $(\"Визначити переможця\").first().json.messageId }}",
+        "text": "={{ $(\"Визначити переможця\").first().json.newText }}",
+        "additionalFields": {
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "dbb922c3-79cf-4554-be88-773edec724e2",
+      "name": "Картка: закрита",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2320,
+        208
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000004",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function parseManualLead(input) {\nif (input === undefined) return parseLeadEmail;\nconst { text, source = 'manual', receivedAt } = input;\nconst body = typeof text === 'string' ? text.replace(/\\r\\n?/g, '\\n') : '';\nconst commandText = body.trimStart();\nconst command = /^\\/lead(?:@[a-z0-9_]+)?(?:\\s+|$)/i.exec(commandText);\nconst fields = { name: '', contact: '', service: '', message: '', form: source === 'instagram' ? source : 'manual' };\nif (command) {\nconst [rawFirst = '', rawSecond = '', ...rest] = commandText.slice(command[0].length).split(',');\nconst first = rawFirst.trim();\nconst second = rawSecond.trim();\nconst looksLikeContact = (value) => /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(value)\n|| /^\\+?[\\d\\s().-]{7,}$/.test(value)\n|| /^@[A-Za-z0-9_.]{3,}$/.test(value)\n|| /^(?:https?:\\/\\/)?(?:t\\.me|instagram\\.com)\\//i.test(value);\nif (looksLikeContact(first) && !looksLikeContact(second)) {\nfields.name = first.replace(/^@/, '') || first;\nfields.contact = first;\nfields.message = [rawSecond, ...rest].join(',').trim();\n} else {\nfields.name = first;\nfields.contact = second;\nfields.message = rest.join(',').trim();\n}\n} else {\nconst emailSubject = /^(?:Тема:[ \\t]*)?Новая заявка с сайта(?=[ \\t\\n:]|$)/.test(commandText);\nconst hasForm = /^[ \\t]*Форма[ \\t]*:/m.test(body);\nconst hasEmailMetadata = /^[ \\t]*(?:Страница|Согласие с Privacy Policy)[ \\t]*:/m.test(body);\nif (emailSubject || (hasForm && hasEmailMetadata)) {\nreturn parseLeadEmail({ subject: 'Новая заявка с сайта', text: body, receivedAt });\n}\nconst labels = new Map([\n['имя', 'name'],\n['імʼя', 'name'],\n[\"ім'я\", 'name'],\n['контакт', 'contact'],\n['услуга', 'service'],\n['послуга', 'service'],\n['сообщение', 'message'],\n['повідомлення', 'message'],\n]);\nlet readingMessage = false;\nconst messageLines = [];\nfor (const line of body.split('\\n')) {\nconst match = /^[ \\t]*([^:\\t ]+)[ \\t]*:[ \\t]*(.*)$/.exec(line);\nconst key = labels.get(match?.[1].toLowerCase());\nif (key) {\nreadingMessage = key === 'message';\nif (readingMessage) messageLines.push(match[2]);\nelse fields[key] = match[2].trim();\n} else if (readingMessage) {\nmessageLines.push(line);\n}\n}\nfields.message = messageLines.join('\\n').trim();\n}\nreturn parseLeadEmail({ subject: fields.form, text: body, receivedAt }, fields);\nfunction parseLeadEmail({ subject, text, receivedAt }, manual = null) {\nconst title = typeof subject === 'string' ? subject.trim() : '';\nconst body = typeof text === 'string' ? text.replace(/\\r\\n?/g, '\\n') : '';\nconst received = new Date(receivedAt ?? NaN);\nconst timestamp = Number.isFinite(received.getTime()) ? received.toISOString() : null;\nconst errors = [];\nconst labels = new Map([\n['Имя', ['name', 'Імʼя']],\n['Контакт', ['contact', 'Контакт']],\n['Услуга', ['service', 'Послуга']],\n['Форма', ['form', 'Форма']],\n['Страница', ['pageUrl', 'Сторінка']],\n['Согласие с Privacy Policy', ['consent', 'Згода з політикою конфіденційності']],\n]);\nconst fields = new Map();\nconst messageLines = [];\nlet hasMessage = false;\nlet readingMessage = false;\nif (!manual && !title.startsWith('Новая заявка с сайта')) {\nerrors.push('Тема має починатися з «Новая заявка с сайта».');\n}\nif (!timestamp) errors.push(manual ? 'Некоректний час отримання заявки.' : 'Некоректний час отримання листа.');\nif (manual) {\nfor (const [key, value] of Object.entries(manual)) fields.set(key, value);\nif (!manual.name) errors.push('Немає значення поля «Імʼя».');\nif (!manual.contact) errors.push('Немає значення поля «Контакт».');\n} else {\nfor (const line of body.split('\\n')) {\nconst labelMatch = /^[ \\t]*([^:]+?)[ \\t]*:[ \\t]*(.*)$/.exec(line);\nconst label = labelMatch?.[1];\nif (readingMessage && label !== 'Форма') {\nmessageLines.push(line);\ncontinue;\n}\nif (label === 'Сообщение') {\nif (hasMessage) errors.push('Поле «Повідомлення» вказано двічі.');\nhasMessage = true;\nreadingMessage = true;\nif (labelMatch[2]) messageLines.push(labelMatch[2]);\n} else if (labels.has(label)) {\nif (label === 'Форма') readingMessage = false;\nconst [key, displayLabel] = labels.get(label);\nif (fields.has(key)) errors.push('Поле «' + displayLabel + '» вказано двічі.');\nfields.set(key, labelMatch[2].trim());\n}\n}\nif (!hasMessage) errors.push('Немає поля «Повідомлення».');\nif (readingMessage) errors.push('Після повідомлення очікується поле «Форма».');\nfor (const [key, displayLabel] of labels.values()) {\nif (!fields.get(key)) errors.push('Немає значення поля «' + displayLabel + '».');\n}\n}\nconst name = fields.get('name') ?? '';\nconst contact = fields.get('contact') ?? '';\nconst service = fields.get('service') ?? '';\nconst form = fields.get('form') ?? '';\nconst pageUrl = fields.get('pageUrl') ?? '';\nconst consentValue = fields.get('consent')?.toLowerCase();\nconst consent = consentValue === 'да';\nif (consentValue && consentValue !== 'да' && consentValue !== 'нет') {\nerrors.push('Згода має містити значення «да» або «нет».');\n}\nconst page = /^https?:\\/\\/[^/\\s?#]+(\\/[^?#\\s]*)?(?:[?#]\\S*)?$/i.exec(pageUrl);\nif (pageUrl && !page) errors.push('Некоректна адреса сторінки.');\nconst siteLanguage = /^\\/ua(?:\\/|$)/.test(page?.[1] ?? '') ? 'uk' : 'ru';\nconst lang = manual ? (/[іїєґ]/i.test(body) ? 'uk' : 'ru') : siteLanguage;\nconst message = manual?.message ?? messageLines.join('\\n').replace(/^(?:[ \\t]*\\n)+|(?:\\n[ \\t]*)+$/g, '');\nlet contactType = 'other';\nif (manual && /^(?:https?:\\/\\/)?(?:www\\.)?instagram\\.com\\/\\S+$/i.test(contact)) {\ncontactType = 'instagram';\n} else if (manual?.form === 'instagram' && /^@[a-z0-9_.]+$/i.test(contact)) {\ncontactType = 'instagram';\n} else if (manual && /^(?:https?:\\/\\/)?(?:www\\.)?t\\.me\\/\\S+$/i.test(contact)) {\ncontactType = 'telegram';\n} else if (/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(contact)) {\ncontactType = 'email';\n} else if (/^(?:@|(?:https?:\\/\\/)?t\\.me\\/)[a-z0-9_]+\\/?$/i.test(contact)) {\ncontactType = 'telegram';\n} else if (/^\\+?[\\d(][\\d \\t().-]*$/.test(contact) && /^\\d{7,15}$/.test(contact.replace(/\\D/g, ''))) {\ncontactType = 'phone';\n}\nlet leadId = null;\nif (errors.length === 0) {\nconst input = JSON.stringify([title, body, timestamp]);\nlet hash = 0xcbf29ce484222325n;\nfor (let i = 0; i < input.length; i += 1) {\nhash = BigInt.asUintN(64, (hash ^ BigInt(input.charCodeAt(i))) * 0x100000001b3n);\n}\nleadId = timestamp.split('T')[0].replace(/[+-]/g, '') + '-' + hash.toString(36);\n}\nreturn {\nok: errors.length === 0, leadId, receivedAt: timestamp, name, contact, contactType,\nservice, message, form, pageUrl, lang, consent, errors,\n};\n}\n}\nfunction buildCard(lead, state) {\nconst status = typeof state === 'string' ? state : state.status;\nlet statusLine;\nlet actions = [];\nswitch (status) {\ncase 'new':\nstatusLine = 'Нова заявка';\nactions = [['Беру', 'take'], ['Дубль/спам', 'dup'], ['Відповів', 'done']];\nbreak;\ncase 'taken':\nstatusLine = ['Взяв заявку', state.takenBy, state.takenAt].filter(Boolean).join(' · ');\nactions = [['Відповів', 'done']];\nbreak;\ncase 'duplicate':\nstatusLine = 'Дубль/спам';\nbreak;\ncase 'replied':\nstatusLine = 'Відповів';\nbreak;\ndefault:\nthrow new RangeError('Невідомий статус заявки.');\n}\nif (typeof lead.leadId !== 'string' || !/^[A-Za-z0-9-]{1,24}$/.test(lead.leadId)) {\nthrow new TypeError('Некоректний ідентифікатор заявки.');\n}\nconst inlineKeyboard = actions.length ? [actions.map(([text, action]) => ({\ntext,\ncallback_data: action + ':' + lead.leadId,\n}))] : [];\nconst source = lead.source || (lead.pageUrl ? '' : lead.form);\nconst sourceLabels = new Map([['site', 'сайт'], ['instagram', 'Instagram'], ['manual', 'вручну'], ['telegram_bot', 'Telegram-бот']]);\nconst lines = [\nstatusLine,\n'Контакт: ' + lead.contact,\n'Імʼя: ' + lead.name,\n'Послуга: ' + lead.service,\n...(source ? ['Джерело: ' + (sourceLabels.get(source) ?? source)] : []),\n'Заявка: ' + lead.leadId,\n'',\n'Повідомлення:',\nlead.message,\n];\nlet plainText = lines.join('\\n');\nconst limit = 3500;\nif (plainText.length > limit) {\nconst suffix = '\\n… [текст скорочено]';\nplainText = plainText.slice(0, limit - suffix.length).replace(/[\\uD800-\\uDBFF]$/, '') + suffix;\n}\nconst text = plainText.replace(/[&<>]/g, (character) => ({\n'&': '&amp;',\n'<': '&lt;',\n'>': '&gt;',\n})[character]);\nreturn { text, inlineKeyboard };\n}\nconst l = $input.first().json;\nlet t = l.text;\nif (!/^\\/lead/i.test(t) && !/^\\s*(Имя|Ім['’ʼ]я|Контакт)\\s*:/im.test(t) && !/Новая заявка с сайта/.test(t)) { t = '/lead ' + t; }\nconst lead = parseManualLead({ text: t, source: l.source, receivedAt: l.receivedAt });\nif (!lead.ok) {\n  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);\n  return [{ json: { verdict: 'bad', source: l.source || '', alertText: ('⚠️ Заявку не розібрано (джерело: ' + (l.source || '?') + '): ' + lead.errors.join(' ')).slice(0, 400), chatId: l.chatId, threadId: l.threadId, replyTo: l.replyTo, hint: 'Не вдалося розібрати заявку: ' + esc(lead.errors.join(' ')) + '\\n\\nФормат: /lead Імʼя, контакт, суть заявки\\nабо по рядках: Імʼя: … / Контакт: … / Послуга: … / Повідомлення: …' } }];\n}\nconst source = lead.pageUrl ? 'site' : l.source;\nlet page = '';\nlet startCode = '';\nif (lead.pageUrl) {\n  const pm = /^https?:\\/\\/[^/\\s?#]+(\\/[^?#\\s]*)?/i.exec(lead.pageUrl);\n  page = pm ? (pm[1] || '/').slice(0, 200) : '';\n  startCode = 'form:' + Array.from(String(lead.form || '')).map((ch) => { const c = ch.codePointAt(0); return (c <= 31 || (c >= 127 && c <= 159)) ? ' ' : ch; }).join('').replace(/\\s+/g, ' ').trim().slice(0, 40);\n} else if (typeof l.startCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(l.startCode)) {\n  startCode = l.startCode;\n}\nconst show = Object.assign({}, lead, { service: lead.service || '—', message: lead.message || '—', form: source });\nconst card = buildCard(show, 'new');\nlet cardText = card.text;\nif (source === 'telegram_bot') {\n  const e2 = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);\n  cardText = ['Нова заявка', 'Контакт: ' + e2(lead.contact), 'Імʼя: <pre>' + e2(lead.name) + '</pre>', 'Джерело: Telegram-бот' + (startCode ? ' · ' + e2(startCode) : ''), 'Заявка: ' + lead.leadId, '', 'Повідомлення:', '<pre>' + e2(lead.message || '—') + '</pre>'].join('\\n');\n}\nreturn [{ json: Object.assign({}, lead, { verdict: 'ok', source, page, startCode, chatId: l.chatId, threadId: l.threadId, cardText }) }];"
+      },
+      "id": "397a3416-f11e-4705-bc51-9168bd060f0e",
+      "name": "Розібрати заявку",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.verdict }}",
+                    "rightValue": "ok",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "розібрано"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.verdict }}",
+                    "rightValue": "bad",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "помилка формату"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "323cdae4-4795-4361-aba5-1e67ff639b19",
+      "name": "Заявку розібрано?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1280,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<LEADS_SPREADSHEET_ID>"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Заявки"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $json.leadId }}",
+            "received_at": "={{ DateTime.fromISO($json.receivedAt).setZone('Europe/Kyiv').toFormat('yyyy-MM-dd HH:mm:ss') }}",
+            "source": "={{ $json.source }}",
+            "name": "={{ $json.name }}",
+            "contact": "={{ $json.contact }}",
+            "contact_type": "={{ $json.contactType }}",
+            "service": "={{ $json.service }}",
+            "message": "={{ $json.message }}",
+            "lang": "={{ $json.lang }}",
+            "page": "={{ $json.page }}",
+            "start_code": "={{ $json.startCode }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "lead_id",
+              "id": "lead_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "received_at",
+              "id": "received_at",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source",
+              "id": "source",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "name",
+              "id": "name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "contact",
+              "id": "contact",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "contact_type",
+              "id": "contact_type",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "service",
+              "id": "service",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "message",
+              "id": "message",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "lang",
+              "id": "lang",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "start_code",
+              "id": "start_code",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "page",
+              "id": "page",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "stage",
+              "id": "stage",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "366510b0-797b-4b78-b0f9-fe36a43fdafc",
+      "name": "Журнал: записати заявку",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1552,
+        368
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "",
+          "name": "<YOUR_GOOGLEAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $(\"Розібрати заявку\").first().json.chatId }}",
+        "text": "={{ $(\"Розібрати заявку\").first().json.cardText }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Беру",
+                    "additionalFields": {
+                      "callback_data": "=take:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  },
+                  {
+                    "text": "Дубль/спам",
+                    "additionalFields": {
+                      "callback_data": "=dup:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  },
+                  {
+                    "text": "Відповів",
+                    "additionalFields": {
+                      "callback_data": "=done:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML",
+          "message_thread_id": "={{ $(\"Розібрати заявку\").first().json.threadId }}"
+        }
+      },
+      "id": "07442ac8-8313-47da-ad95-725f52fca49c",
+      "name": "Картка в тему",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1808,
+        368
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000005",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.hint }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "reply_to_message_id": "={{ $json.replyTo }}",
+          "message_thread_id": "={{ $json.threadId }}"
+        }
+      },
+      "id": "0531038e-668d-4c78-95b6-62e4d1d8111e",
+      "name": "Підказка щодо формату",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1552,
+        512
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000006",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "Lead Tracking · як користуватися\n\nВІДПОВІДІ ВІДВІДУВАЧАМ: у темі «Сайт» натисніть «Відповісти» на картку заявки або на повідомлення «↩» (продовження діалогу) і напишіть текст: бот надішле його відвідувачу в особистий чат. Звичайний текст у темі «Сайт» заявкою більше не стає.\n\nДодати заявку вручну: /lead Імʼя, контакт, суть заявки, або текстом у темі «Instagram».\nАбо по рядках:\nІмʼя: …\nКонтакт: …\nПослуга: …\nПовідомлення: …\n\nПід карткою кнопки: «Беру» (взяти в роботу), «Дубль/спам», «Відповів», у картці діалогу ще «Профіль». Заявку бере той, хто натиснув першим. Журнал ведеться в таблиці, зведена приходить щодня о 09:00.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "message_thread_id": "={{ $json.threadId }}"
+        }
+      },
+      "id": "8bf96e57-355b-4d35-95e5-0d5e52667b73",
+      "name": "Довідка",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1024,
+        640
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000007",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "bcd46662-7241-4beb-b5d9-d51037f5e61a",
+      "name": "Пробна заявка (запуск вручну)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = [\n  'Имя: Тест Тестович',\n  'Контакт: +380000000000',\n  'Услуга: Автоматизація сервісів',\n  'Сообщение:',\n  'Потрібна автоматизація заявок: з форми сайту в таблицю і Telegram. Скільки часу займе запуск?',\n  '',\n  'Форма: popup',\n  'Страница: https://example.com/',\n  'Согласие с Privacy Policy: да'\n].join('\\n');\nreturn [{ json: { __sample: true, message: { message_id: 1, message_thread_id: 3, date: Math.floor(Date.now() / 1000), text: text, chat: { id: 0 }, from: { id: 1, is_bot: false, first_name: 'Тест' } } } }];"
+      },
+      "id": "38f7c3d9-50c0-4d45-8381-8faa2900c4bd",
+      "name": "Зразок повідомлення (синтетика)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0,30 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "3aa7392a-dc34-410f-a894-2182cd39b30f",
+      "name": "Розклад: кожні 30 хвилин",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const CFG = { chatId: '<TELEGRAM_GROUP_CHAT_ID>', topicSite: 3, topicInstagram: 4, topicDigest: 5, topicAlerts: 6, tz: 'Europe/Kyiv', digestHour: 9, remindAfter: 120, interval: 30, sla: 60 };\n\nconst now = new Date();\nconst parts = new Intl.DateTimeFormat('en-GB', { timeZone: CFG.tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);\nconst h = Number(parts.find((p) => p.type === 'hour').value);\nconst mi = Number(parts.find((p) => p.type === 'minute').value);\nreturn [{ json: Object.assign({}, CFG, { nowIso: now.toISOString(), runDigest: h === CFG.digestHour && mi < CFG.interval }) }];"
+      },
+      "id": "cd83ca87-5012-4ed2-b4a9-80a45f3e0592",
+      "name": "Налаштування і час",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<LEADS_SPREADSHEET_ID>"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Заявки"
+        },
+        "options": {}
+      },
+      "id": "ab4ce7f6-e0df-42e9-88d9-5dcc124e18e5",
+      "name": "Прочитати заявки",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        768,
+        1040
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "",
+          "name": "<YOUR_GOOGLEAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<LEADS_SPREADSHEET_ID>"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Взяття"
+        },
+        "options": {}
+      },
+      "id": "4626b3a2-0aee-408a-aa72-b2efa23ff5ce",
+      "name": "Прочитати взяття",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1024,
+        1040
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleApi": {
+          "id": "",
+          "name": "<YOUR_GOOGLEAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function toIso(v) {\nif (typeof v !== 'string') return v;\nconst m = /^(\\d{4})-(\\d{2})-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})$/.exec(v.trim());\nif (!m) return v;\nconst guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);\nconst off = (ms) => { const p = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Kyiv', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms)); const g = (t) => Number(p.find((x) => x.type === t).value); return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - ms; };\nreturn new Date(guess - off(guess - off(guess))).toISOString();\n}\nfunction buildDigest({ leads, claims, now, slaMinutes = 60 }) {\nconst nowMs = new Date(now ?? NaN).getTime();\nif (!Number.isFinite(nowMs)) throw new TypeError('Некоректний час дайджесту.');\nif (!Number.isFinite(slaMinutes) || slaMinutes < 0) throw new RangeError('Некоректний SLA.');\nconst minute = 60_000;\nconst cutoff = nowMs - 24 * 60 * minute;\nconst history = new Map();\nfor (const { leadId, action, rowIndex, clickAt } of claims) {\nconst index = Number(rowIndex);\nif (!Number.isSafeInteger(index) || index < 1) continue;\nif (!history.has(leadId)) history.set(leadId, {});\nconst event = history.get(leadId);\nswitch (action) {\ncase 'take':\nif (!event.take || index < event.take.rowIndex) event.take = { rowIndex: index, clickAt };\nbreak;\ncase 'dup':\nevent.duplicate = true;\nbreak;\ncase 'done':\nevent.replied = true;\nbreak;\n}\n}\nconst overdueLeadIds = [];\nconst durations = [];\nconst stats = { received: 0, taken: 0, replied: 0, duplicates: 0, medianMinutes: null, maxMinutes: null, overdueLeadIds };\nfor (const { leadId, receivedAt } of leads) {\nconst receivedMs = new Date(receivedAt ?? NaN).getTime();\nif (!Number.isFinite(receivedMs) || receivedMs > nowMs) continue;\nconst { take, duplicate, replied } = history.get(leadId) ?? {};\nconst ageMin = (nowMs - receivedMs) / minute;\nif (!take && !duplicate && !replied && ageMin > slaMinutes && ageMin < 7 * 24 * 60) {\noverdueLeadIds.push(leadId);\n}\nif (receivedMs < cutoff) continue;\nstats.received += 1;\nif (duplicate) stats.duplicates += 1;\nif (replied) stats.replied += 1;\nif (take) {\nstats.taken += 1;\nconst clickMs = new Date(take.clickAt ?? NaN).getTime();\nif (clickMs >= receivedMs && clickMs <= nowMs) durations.push((clickMs - receivedMs) / minute);\n}\n}\nif (durations.length) {\ndurations.sort((a, b) => a - b);\nconst middle = Math.floor(durations.length / 2);\nstats.medianMinutes = durations.length % 2 ? durations[middle] : (durations[middle - 1] + durations[middle]) / 2;\nstats.maxMinutes = durations[durations.length - 1];\n}\nconst lines = stats.received === 0 ? ['За останні 24 години заявок не було.'] : [\n'Заявки за останні 24 години',\n'Прийшло: ' + stats.received + ' · Взято: ' + stats.taken + ' · Відповів: ' + stats.replied,\n'Дублі/спам: ' + stats.duplicates,\n'До взяття, медіана / максимум (хв): ' + (stats.medianMinutes ?? '—') + ' / ' + (stats.maxMinutes ?? '—'),\n];\nif (overdueLeadIds.length) lines.push('Без взяття довше ' + slaMinutes + ' хв (' + overdueLeadIds.length + '): ' + overdueLeadIds.slice(0, 10).join(', ') + (overdueLeadIds.length > 10 ? ' …' : ''));\nreturn { text: lines.join('\\n'), stats };\n}\nfunction buildReminder({ leads, claims, now, remindAfterMinutes = 120, intervalMinutes = 30 }) {\nconst nowMs = new Date(now ?? NaN).getTime();\nif (!Number.isFinite(nowMs)) throw new TypeError('Некоректний час нагадування.');\nif (!Number.isFinite(remindAfterMinutes) || remindAfterMinutes < 0) {\nthrow new RangeError('Некоректний поріг нагадування.');\n}\nif (!Number.isFinite(intervalMinutes) || intervalMinutes <= 0) {\nthrow new RangeError('Некоректний інтервал нагадування.');\n}\nconst closed = new Set();\nfor (const { leadId, action } of claims) {\nif (action === 'take' || action === 'done' || action === 'dup') closed.add(leadId);\n}\nconst endMinutes = remindAfterMinutes + intervalMinutes;\nconst limit = 10;\nconst sourceLabels = new Map([['site', 'сайт'], ['instagram', 'Instagram'], ['manual', 'вручну']]);\nconst overdue = [];\nconst details = [];\nfor (const { leadId, receivedAt, name, source, form } of leads) {\nif (closed.has(leadId)) continue;\nconst ageMinutes = (nowMs - new Date(receivedAt ?? NaN).getTime()) / 60_000;\nif (!(ageMinutes >= remindAfterMinutes && ageMinutes < endMinutes)) continue;\noverdue.push(leadId);\nclosed.add(leadId);\nif (details.length < limit) {\nconst sourceValue = source || form || 'не вказано';\ndetails.push('• ' + (name || 'не вказано') + ' · ' + (sourceLabels.get(sourceValue) ?? sourceValue));\n}\n}\nconst count = overdue.length;\nif (count === 0) return { text: '', overdue, count };\nconst lines = [\n'Відкритих заявок: ' + count + ' · чекають щонайменше ' + remindAfterMinutes + ' хв',\n...details.map((line) => line.replace(/[\\r\\n]+/g, ' ')),\n];\nif (count > limit) lines.push('та ще ' + (count - limit));\nconst text = lines.join('\\n');\nreturn { text, overdue, count };\n}\nconst cfg = $('Налаштування і час').first().json;\nconst mapLead = (it) => ({ leadId: it.json.lead_id, receivedAt: toIso(it.json.received_at), name: it.json.name, source: it.json.source });\nconst mapClaim = (it) => ({ rowIndex: it.json.row_number, leadId: it.json.lead_id, action: it.json.action, clickAt: toIso(it.json.click_at) });\nconst leads = $('Прочитати заявки').all().map(mapLead).filter((r) => r.leadId);\nconst claims = $('Прочитати взяття').all().map(mapClaim).filter((r) => r.leadId);\nconst out = [];\nconst groups = { site: [], instagram: [] };\nfor (const lead of leads) { (lead.source === 'instagram' ? groups.instagram : groups.site).push(lead); }\nconst topics = { site: cfg.topicSite, instagram: cfg.topicInstagram };\nfor (const key of ['site', 'instagram']) {\n  const r = buildReminder({ leads: groups[key], claims, now: cfg.nowIso, remindAfterMinutes: cfg.remindAfter, intervalMinutes: cfg.interval });\n  if (r.count > 0) out.push({ json: { kind: 'reminder', text: ('⏰ ' + r.text).slice(0, 4000), chatId: cfg.chatId, threadId: topics[key] } });\n}\nif (cfg.runDigest) {\n  const d = buildDigest({ leads, claims, now: cfg.nowIso, slaMinutes: cfg.sla });\n  out.push({ json: { kind: 'digest', text: ('📊 ' + d.text).slice(0, 4000), chatId: cfg.chatId, threadId: cfg.topicDigest } });\n}\nreturn out;"
+      },
+      "id": "07d74072-1541-49b8-8ee2-8edf3a7b302f",
+      "name": "Зібрати звіти",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "message_thread_id": "={{ $json.threadId }}"
+        }
+      },
+      "id": "c5eb32e3-ce03-4d4b-8f4e-b6892af78c93",
+      "name": "Надіслати в тему",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1552,
+        1040
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000008",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Прийом заявок і кнопки\nОдин Telegram-тригер приймає повідомлення й натискання кнопок. «Маршрутизатор» пропускає лише вашу супергрупу й вирішує, що це: кнопка, заявка (у темах «Заявки з сайту» та «Instagram» або команда /lead) чи довідка.\n\n**Де налаштування:** ID групи й тем лежать на початку коду вузла «Маршрутизатор» (CFG) і вузла «Налаштування і час». Таблиця: вкладки «Заявки» та «Взяття».",
+        "height": 200,
+        "width": 820,
+        "color": 4
+      },
+      "id": "0deadeb6-ee5a-445c-bbf0-004c9a941a42",
+      "name": "Sticky Note 0f09ec48",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -992,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Розклад\nКожні 30 хвилин: нагадування про заявки, які чекають 2 години й довше, а о 09:00 щоденна зведена. Часовий пояс і пороги: CFG у вузлі «Налаштування і час».",
+        "height": 200,
+        "width": 1600,
+        "color": 5
+      },
+      "id": "f3b72d5e-0436-4506-903a-1e1723ff88d4",
+      "name": "Sticky Note f735868f",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1312,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Пробна заявка\nЗапуск вручну: синтетичне повідомлення проходить увесь шлях (журнал у таблиці й картка в тему). Для справжньої заявки не використовується.",
+        "height": 200,
+        "width": 560,
+        "color": 6
+      },
+      "id": "654b62d4-5abc-4846-917d-9fe82dde0513",
+      "name": "Sticky Note 657de439",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -832,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<LEADS_SPREADSHEET_ID>"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Взяття"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "lead_id",
+              "lookupValue": "={{ $(\"Маршрутизатор\").first().json.leadId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6c60d53c-fa6d-4fab-850a-0bba8a312c8b",
+      "name": "Прочитати власника",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        880,
+        -192
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "credentials": {
+        "googleApi": {
+          "id": "",
+          "name": "<YOUR_GOOGLEAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const click = $('Маршрутизатор').first().json;\nconst rows = $input.all().map((it) => it.json).filter((r) => r.lead_id === click.leadId && r.action);\nlet verdict = 'ok';\nlet answer = '';\nif (click.action === 'take') {\n  if (rows.some((r) => r.action === 'dup' || r.action === 'done')) {\n    verdict = 'denied';\n    answer = 'Заявку вже закрито.';\n  }\n} else {\n  let winner = null;\n  for (const r of rows) {\n    if (r.action !== 'take') continue;\n    const idx = Number(r.row_number);\n    if (!Number.isSafeInteger(idx) || idx < 1) continue;\n    if (winner === null || idx < winner.idx) winner = { idx, userId: r.user_id };\n  }\n  if (winner && (winner.userId == null || String(winner.userId) !== String(click.userId))) {\n    verdict = 'denied';\n    answer = 'Заявка вже в роботі. Працювати з нею може лише той, хто її взяв.';\n  }\n}\nreturn [{ json: Object.assign({}, click, { verdict, answer }) }];"
+      },
+      "id": "a9f3432a-f84f-438c-9451-5f044adb6d90",
+      "name": "Перевірити права",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a1b2c3d4-0001-4000-8000-000000000001",
+              "leftValue": "={{ $json.verdict }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "ok"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "03e29b03-8813-4315-a6c5-d6c1fa636dce",
+      "name": "Дозволено?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1360,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackId }}",
+        "additionalFields": {
+          "show_alert": true,
+          "text": "={{ $json.answer }}"
+        }
+      },
+      "id": "ab3a84c9-6332-468d-a8f9-817036620246",
+      "name": "Відмова: відповісти",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1600,
+        -192
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000009",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.visitorChatId }}",
+        "text": "Вітаю! Це бот спеціаліста, бізнес-аналітика з автоматизації процесів. Дайте відповідь на 3 швидкі питання кнопками, і я передам заявку спеціалісту. Писати нічого не потрібно.\n\nПитання 1 з 3: що вас цікавить?\n\nНатискаючи кнопки, ви погоджуєтесь, що спеціаліст побачить ваші відповіді та @username, щоб відповісти вам.",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Автоматизація процесів",
+                    "additionalFields": {
+                      "callback_data": "v1:a"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Telegram-бот",
+                    "additionalFields": {
+                      "callback_data": "v1:b"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Лендінг / сайт",
+                    "additionalFields": {
+                      "callback_data": "v1:c"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Не знаю, потрібна консультація",
+                    "additionalFields": {
+                      "callback_data": "v1:d"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "a4b391de-7202-4593-a95e-67de649437b8",
+      "name": "Бот: привітання",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1024,
+        768
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000010",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a1b2c3d4-0002-4000-8000-000000000002",
+              "leftValue": "={{ $('Маршрутизатор').isExecuted ? ($('Маршрутизатор').first().json.visitorChatId ?? '') : '' }}",
+              "operator": {
+                "operation": "notEmpty",
+                "singleValue": true,
+                "type": "string"
+              }
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "2c28241c-c12f-40cd-942e-26a86c45dc53",
+      "name": "Від відвідувача?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2064,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $('Маршрутизатор').first().json.visitorChatId }}",
+        "messageId": "={{ $('Маршрутизатор').first().json.visitorMessageId }}",
+        "text": "={{ 'Дякую! Заявку передано спеціалісту. Він відповість вам у Telegram найближчим часом.' + ($('Маршрутизатор').first().json.hasUsername ? '' : '\\n\\nУ вашому профілі немає @username, тому напишіть, будь ласка, спеціалісту напряму: @your_contact.') }}",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "3af18365-2293-4408-9512-720363bd8955",
+      "name": "Бот: підтвердження",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2320,
+        368
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000011",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function toIso(v) {\nif (typeof v !== 'string') return v;\nconst m = /^(\\d{4})-(\\d{2})-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})$/.exec(v.trim());\nif (!m) return v;\nconst guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);\nconst off = (ms) => { const p = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Kyiv', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms)); const g = (t) => Number(p.find((x) => x.type === t).value); return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - ms; };\nreturn new Date(guess - off(guess - off(guess))).toISOString();\n}\nconst now = Date.now();\nconst cutoff = now - 24 * 60 * 60 * 1000;\nlet n = 0;\nfor (const it of $('Прочитати заявки').all()) {\n  const r = it.json;\n  if (!r.lead_id || !(r.source === 'telegram_bot' || String(r.message || '').startsWith('Через Telegram-бота з сайту'))) continue;\n  const t = new Date(toIso(r.received_at)).getTime();\n  if (Number.isFinite(t) && t >= cutoff && t <= now) n += 1;\n}\nconst esc = (v) => String(v == null ? '' : v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);\nreturn $input.all().map((it) => ({ json: Object.assign({}, it.json, { text: esc(it.json.kind === 'digest' ? it.json.text + '\\nЧерез Telegram-бота з сайту: ' + n : it.json.text) }) }));"
+      },
+      "id": "87ab49ed-1a23-400b-b776-ef06b983fea1",
+      "name": "Додати Telegram у дайджест",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1424,
+        1168
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackId }}",
+        "additionalFields": {}
+      },
+      "id": "f48ff4b3-aead-42a5-bd59-c56bc8d4c9f8",
+      "name": "Візит: відповісти на кнопку",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1024,
+        1568
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000012",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Маршрутизатор').first().json.step }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "q2"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "питання 2"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Маршрутизатор').first().json.step }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "q3"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "питання 3"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Маршрутизатор').first().json.step }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "final"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "заявка"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "bc2df114-2330-4b3e-bc4f-d1bcfae9c8cf",
+      "name": "Візит: крок",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1280,
+        1568
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $('Маршрутизатор').first().json.visitorChatId }}",
+        "messageId": "={{ $('Маршрутизатор').first().json.visitorMessageId }}",
+        "replyMarkup": "inlineKeyboard",
+        "text": "Питання 2 з 3: де зараз ведете облік заявок і клієнтів?",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Таблиці (Excel, Google Sheets)",
+                    "additionalFields": {
+                      "callback_data": "=v2:{{ $('Маршрутизатор').first().json.s }}:a"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "CRM",
+                    "additionalFields": {
+                      "callback_data": "=v2:{{ $('Маршрутизатор').first().json.s }}:b"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Месенджери і блокноти",
+                    "additionalFields": {
+                      "callback_data": "=v2:{{ $('Маршрутизатор').first().json.s }}:c"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Поки ніде",
+                    "additionalFields": {
+                      "callback_data": "=v2:{{ $('Маршрутизатор').first().json.s }}:d"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "47663f5f-3b46-441d-a43e-624112398f12",
+      "name": "Візит: питання 2",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1536,
+        1488
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000013",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $('Маршрутизатор').first().json.visitorChatId }}",
+        "messageId": "={{ $('Маршрутизатор').first().json.visitorMessageId }}",
+        "replyMarkup": "inlineKeyboard",
+        "text": "Питання 3 з 3: коли хочете стартувати?",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Якнайшвидше",
+                    "additionalFields": {
+                      "callback_data": "=v3:{{ $('Маршрутизатор').first().json.s }}:{{ $('Маршрутизатор').first().json.t }}:a"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Цього місяця",
+                    "additionalFields": {
+                      "callback_data": "=v3:{{ $('Маршрутизатор').first().json.s }}:{{ $('Маршрутизатор').first().json.t }}:b"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Поки вивчаю варіанти",
+                    "additionalFields": {
+                      "callback_data": "=v3:{{ $('Маршрутизатор').first().json.s }}:{{ $('Маршрутизатор').first().json.t }}:c"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "f906721d-b5ff-4f67-b842-7772d0f09c70",
+      "name": "Візит: питання 3",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1536,
+        1648
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000014",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $('Маршрутизатор').first().json;\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\nconst HOUR = 3600000;\nconst DAY = 24 * HOUR;\nsd.visitorLeads = (sd.visitorLeads || []).filter((x) => now - x.t < DAY);\nconst mine = sd.visitorLeads.filter((x) => x.id === j.visitorChatId);\nconst lastHour = sd.visitorLeads.filter((x) => now - x.t < HOUR);\nlet verdict = 'ok';\nlet limitText = '';\nif (mine.some((x) => now - x.t < 30 * 60000) || mine.length >= 3) {\n  verdict = 'limit';\n  limitText = 'Заявку вже передано спеціалісту. Він відповість найближчим часом.';\n} else if (lastHour.length >= 20) {\n  verdict = 'busy';\n  limitText = 'Зараз дуже багато звернень. Спробуйте, будь ласка, трохи пізніше.';\n}\nif (verdict === 'ok') sd.visitorLeads.push({ t: now, id: j.visitorChatId });\nreturn [{ json: Object.assign({}, j, { verdict, limitText }) }];"
+      },
+      "id": "4ddf3f4a-6c1b-4ebe-b558-e035708dbc42",
+      "name": "Візит: зібрати заявку",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1536,
+        1808
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a1b2c3d4-0003-4000-8000-000000000003",
+              "leftValue": "={{ $json.verdict }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "ok"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "e9f9b20f-023e-44a1-a7b1-3e332b1aa2f5",
+      "name": "Заявку прийнято?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1792,
+        1808
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $json.visitorChatId }}",
+        "messageId": "={{ $json.visitorMessageId }}",
+        "text": "={{ $json.limitText }}",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "d7282516-6c14-44cd-be72-1151175e281f",
+      "name": "Візит: ліміт",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2048,
+        1904
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000015",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $('Маршрутизатор').first().json.visitorChatId }}",
+        "messageId": "={{ $('Маршрутизатор').first().json.visitorMessageId }}",
+        "text": "Передаю заявку…",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "1eb86f39-110b-4ba7-80e5-ebef31bb8c83",
+      "name": "Візит: передаю",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1536,
+        1968
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000016",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "5d829831-f69f-475e-b864-6f0f31340121",
+      "name": "Помилка у воркфлоу",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "<TELEGRAM_GROUP_CHAT_ID>",
+        "text": "={{ '⚠️ Помилка · ' + ($json.execution.lastNodeExecuted || '?') + '\\n' + String(($json.execution.error && $json.execution.error.message) || '').slice(0, 300) + '\\n' + ($json.execution.url || '') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "message_thread_id": 6
+        }
+      },
+      "id": "a3fccf51-0a5b-4349-a8fb-026f2bedfee4",
+      "name": "Алерт у тему помилок",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        512,
+        1504
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000017",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "site-lead-form",
+        "options": {}
+      },
+      "id": "145cdc36-50ea-4848-8872-1ba6d9e71fa0",
+      "name": "Сайт: вебхук форми",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        2048
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000018"
+    },
+    {
+      "parameters": {
+        "jsCode": "const SECRET = '<WEBHOOK_SHARED_SECRET>';\nconst CFG = { chatId: '<TELEGRAM_GROUP_CHAT_ID>', topicSite: 3 };\nconst j = $input.first().json;\nconst h = j.headers || {};\nif (h['x-ss-secret'] !== SECRET) return [];\nconst b = j.body || {};\nconst BAD = new Set([8232, 8233, 8206, 8207, 8234, 8235, 8236, 8237, 8238, 8294, 8295, 8296, 8297]);\nconst NL = String.fromCharCode(10);\nconst strip = (s, max) => Array.from(String(s == null ? '' : s)).map((ch) => {\n  const c = ch.codePointAt(0);\n  if (c === 10) return ch;\n  if (c === 13) return '';\n  if (c <= 31 || (c >= 127 && c <= 159) || BAD.has(c)) return ' ';\n  return ch;\n}).join('').slice(0, max);\nconst subject = strip(b.subject, 200);\nconst text = strip(b.text, 6000);\nif (!subject.startsWith('Новая заявка с сайта') || !text) return [];\nconst lines = text.split(NL);\nconst n = lines.length;\nconst iMsg = lines.indexOf('Сообщение:');\nconst iForm = n - 3;\nlet out = text;\nlet contactLine = lines[1] || '';\nif (iMsg === 4 && iForm > iMsg) {\n  const pageLine = lines[iForm + 1] || '';\n  const ok = lines[0].startsWith('Имя: ') && lines[1].startsWith('Контакт: ') && lines[2].startsWith('Услуга: ')\n    && lines[iForm].startsWith('Форма: ')\n    && (pageLine.startsWith('Страница: https://') || pageLine.startsWith('Страница: http://'))\n    && !pageLine.slice(10).includes(' ')\n    && (lines[iForm + 2] || '').startsWith('Согласие с Privacy Policy: ');\n  if (ok) {\n    const label = /^[ ]*(Имя|Контакт|Услуга|Сообщение|Форма|Страница|Согласие с Privacy Policy)[ ]*:/;\n    const msg = lines.slice(iMsg + 1, iForm).map((l) => (label.test(l) ? '› ' + l : l));\n    out = lines.slice(0, iMsg + 1).concat(msg, lines.slice(iForm)).join(NL);\n  }\n}\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\nsd.siteLeads = (sd.siteLeads || []).filter((x) => now - x.t < 3600000);\nconst key = (contactLine + '|' + out).slice(0, 600);\nif (sd.siteLeads.length >= 30 || sd.siteLeads.some((x) => x.k === key && now - x.t < 600000)) return [];\nsd.siteLeads.push({ t: now, k: key });\nreturn [{ json: { text: out, source: 'site', receivedAt: new Date().toISOString(), chatId: CFG.chatId, threadId: CFG.topicSite, replyTo: null } }];"
+      },
+      "id": "16438be6-6cac-43a2-aed4-c1abd0a0af90",
+      "name": "Сайт: прийняти заявку",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        2048
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {},
+      "id": "e9ee345c-2ead-485b-8467-15aabfba7ca1",
+      "name": "Пробний діалог (запуск вручну)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        2336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { __sample: 'dialog', update_id: 990000001, message: { message_id: 1, date: Math.floor(Date.now() / 1000), text: '[TEST] синтетичний діалог (дубль), будь ласка, ігноруйте.', chat: { id: 1, type: 'private' }, from: { id: 1, is_bot: false, first_name: '[TEST]', last_name: 'Діалог', username: 'test_dialog_dup' } } } }];"
+      },
+      "id": "23f52113-b690-4f28-b1c8-2fc2821e6303",
+      "name": "Зразок діалогу (синтетика)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        2336
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.visitorChatId }}",
+        "text": "Вітаю! Це бот спеціаліста, бізнес-аналітика з автоматизації процесів.\n\nНапишіть сюди, що потрібно налагодити чи автоматизувати. Повідомлення побачить спеціаліст, а відповідь прийде в цей самий чат. Прямий контакт: @your_contact.\n\nНадсилаючи повідомлення, ви погоджуєтесь, що воно буде передане спеціалісту та збережене для зв'язку з вами.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "f70e5163-9cc1-466d-9f1e-d8a181b49b7b",
+      "name": "Бот: привітання (relay)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1024,
+        2560
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000019",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.visitorChatId }}",
+        "text": "={{ $json.hintText }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "8a1e4dac-1b03-4785-8058-6d23466af5cb",
+      "name": "Бот: підказка",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1024,
+        2720
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000020",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.callbackId }}",
+        "additionalFields": {}
+      },
+      "id": "b3599b22-20ed-4f53-8669-684172d5807e",
+      "name": "Кнопка: чужий клік",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1024,
+        2880
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000021",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<DIALOGS_DATA_TABLE_ID>"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "visitor_chat_id",
+              "keyValue": "={{ $json.visitorChatId }}"
+            }
+          ]
+        },
+        "orderBy": true
+      },
+      "id": "8c3123bf-23ef-4cf3-8b18-297634518b9d",
+      "name": "Діалог: знайти відкритий",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1024,
+        3040
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const CFG = { chatId: '<TELEGRAM_GROUP_CHAT_ID>', topicSite: 3 };\nconst R = $('Маршрутизатор').first().json;\nconst HOUR = 3600000;\nconst now = Date.now();\nconst esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);\nconst rows = $input.all().map((it) => it.json).filter((r) => r && r.dialog_id && String(r.visitor_chat_id) === R.visitorChatId && Number.isFinite(Number(r.group_message_id)));\nrows.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));\nconst latest = rows[0];\nconst latestMs = latest ? Date.parse(latest.created_at) : NaN;\nconst alive = !!latest && latest.status !== 'blocked' && Number.isFinite(latestMs) && now - latestMs < 24 * HOUR;\nlet verdict = alive ? 'cont' : 'new';\nlet alert = false;\ntry {\n  const sd = $getWorkflowStaticData('global');\n  const g = (sd.relayGlobal && typeof sd.relayGlobal === 'object' && !Array.isArray(sd.relayGlobal)) ? sd.relayGlobal : {};\n  g.n = (Array.isArray(g.n) ? g.n : []).filter((t) => typeof t === 'number' && now - t < HOUR);\n  g.c = (Array.isArray(g.c) ? g.c : []).filter((t) => typeof t === 'number' && now - t < HOUR);\n  if (g.n.length + g.c.length >= 40 || (verdict === 'cont' && g.c.length >= 25)) {\n    verdict = 'limit';\n    if (!(typeof g.alertAt === 'number' && now - g.alertAt < 30 * 60000)) { g.alertAt = now; alert = true; }\n  } else {\n    (verdict === 'new' ? g.n : g.c).push(now);\n  }\n  sd.relayGlobal = g;\n} catch (err) { /* never block the bot because of counters */ }\nconst base = { visitorChatId: R.visitorChatId, userId: R.userId, name: R.name, username: R.username, startCode: R.startCode, textLen: String(R.text).length, updateId: R.updateId };\nif (verdict === 'limit') return [{ json: Object.assign({}, base, { verdict, alert }) }];\nif (verdict === 'cont') {\n  const same = rows.filter((r) => r.dialog_id === latest.dialog_id);\n  const card = same.reduce((a, b) => (Number(b.group_message_id) < Number(a.group_message_id) ? b : a));\n  const contText = '↩ <pre>' + esc(R.name) + ':\\n' + esc(R.text) + '</pre>';\n  return [{ json: Object.assign({}, base, { verdict, dialogId: String(latest.dialog_id), cardMessageId: Number(card.group_message_id), startCode: String(card.start_code || R.startCode), contText, chatId: CFG.chatId, threadId: CFG.topicSite }) }];\n}\nconst msgText = String(R.text).split('\\n').map((l, i) => ((i > 0 && /^[ \\t]*[^:\\n]{1,40}:/.test(l)) ? '› ' + l : l)).join('\\n');\nconst leadText = ['Імʼя: ' + R.name, 'Контакт: ' + (R.username ? '@' + R.username : 'без username'), 'Повідомлення: ' + msgText].join('\\n');\nreturn [{ json: Object.assign({}, base, { verdict, text: leadText, source: 'telegram_bot', receivedAt: R.receivedAt, chatId: CFG.chatId, threadId: CFG.topicSite, replyTo: null }) }];\n"
+      },
+      "id": "3c199a51-1c13-4846-8f08-f6cbc1af5f98",
+      "name": "Діалог: рішення",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        3040
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.verdict }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "new"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "новий"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.verdict }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "cont"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "продовження"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.verdict }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "limit"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "ліміт"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8ffff177-8f98-4e7d-a105-91b71a57d3a0",
+      "name": "Діалог: що робити",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1536,
+        3040
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000001",
+              "leftValue": "={{ $('Маршрутизатор').isExecuted ? ($('Маршрутизатор').first().json.route ?? '') : '' }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "relay_in"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "6d0a7363-fe7d-48bd-9231-0bd37271b4b4",
+      "name": "Діалог через бота?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $(\"Розібрати заявку\").first().json.chatId }}",
+        "text": "={{ $(\"Розібрати заявку\").first().json.cardText }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Беру",
+                    "additionalFields": {
+                      "callback_data": "=take:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  },
+                  {
+                    "text": "Дубль/спам",
+                    "additionalFields": {
+                      "callback_data": "=dup:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  },
+                  {
+                    "text": "Відповів",
+                    "additionalFields": {
+                      "callback_data": "=done:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Профіль",
+                    "additionalFields": {
+                      "url": "=tg://user?id={{ $('Діалог: рішення').first().json.userId }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML",
+          "message_thread_id": "={{ $(\"Розібрати заявку\").first().json.threadId }}"
+        }
+      },
+      "id": "b0f36c2a-547c-4f73-9dda-0fcf9971ded5",
+      "name": "Картка діалогу",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1936,
+        2256
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000022",
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $(\"Розібрати заявку\").first().json.chatId }}",
+        "text": "={{ $(\"Розібрати заявку\").first().json.cardText }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Беру",
+                    "additionalFields": {
+                      "callback_data": "=take:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  },
+                  {
+                    "text": "Дубль/спам",
+                    "additionalFields": {
+                      "callback_data": "=dup:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  },
+                  {
+                    "text": "Відповів",
+                    "additionalFields": {
+                      "callback_data": "=done:{{ $(\"Розібрати заявку\").first().json.leadId }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML",
+          "message_thread_id": "={{ $(\"Розібрати заявку\").first().json.threadId }}"
+        }
+      },
+      "id": "94882d24-8caa-4df6-8e7a-3e2f817af22c",
+      "name": "Картка діалогу (без профілю)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2192,
+        2400
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000023",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.contText }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML",
+          "reply_to_message_id": "={{ $json.cardMessageId }}",
+          "message_thread_id": "={{ $json.threadId }}"
+        }
+      },
+      "id": "8c6e60e2-d065-4425-afe1-d2e74a74f00b",
+      "name": "Продовження: надіслати",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1792,
+        3040
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000024",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<DIALOGS_DATA_TABLE_ID>"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "dialog_id",
+              "id": "dialog_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "group_message_id",
+              "id": "group_message_id",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "visitor_chat_id",
+              "id": "visitor_chat_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "start_code",
+              "id": "start_code",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "created_at",
+              "id": "created_at",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "status",
+              "id": "status",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "created_at": "={{ $now.toUTC().toISO() }}",
+            "dialog_id": "={{ $('Діалог: рішення').first().json.verdict === 'new' ? $('Розібрати заявку').first().json.leadId : $('Діалог: рішення').first().json.dialogId }}",
+            "group_message_id": "={{ $json.result?.message_id ?? $json.message_id }}",
+            "start_code": "={{ $('Діалог: рішення').first().json.startCode }}",
+            "status": "active",
+            "visitor_chat_id": "={{ $('Діалог: рішення').first().json.visitorChatId }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "677adfde-12eb-49d3-a3d9-eeb8449d4517",
+      "name": "Діалог: зберегти зв'язок",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2448,
+        2800
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000002",
+              "leftValue": "={{ $('Діалог: рішення').first().json.verdict }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "new"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "af1bbb32-1c44-421c-ad6e-8b34f89368bd",
+      "name": "Діалог: новий?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2704,
+        2800
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Діалог: рішення').first().json.visitorChatId }}",
+        "text": "Дякую! Повідомлення передано спеціалісту. Він відповість вам тут, у цьому чаті.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "11ab505c-a341-46af-a429-6eadf57d9271",
+      "name": "Бот: діалог прийнято",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2960,
+        2720
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000025",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.visitorChatId }}",
+        "text": "Зараз дуже багато звернень. Спробуйте, будь ласка, трохи пізніше або напишіть напряму: @your_contact.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "85eb2c62-3109-4fa3-a72f-fe8f65e173a2",
+      "name": "Ліміт: відповісти відвідувачу",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1792,
+        3264
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000026",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "leftValue": "={{ String($('Діалог: рішення').first().json.alert === true) }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "true"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "65bcb940-0f41-4df5-8931-d4b13196e928",
+      "name": "Ліміт: потрібен алерт?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2048,
+        3264
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "<TELEGRAM_GROUP_CHAT_ID>",
+        "text": "⚠️ Бот-приймальня: за останню годину досягнуто ліміт звернень (40 на годину), нові повідомлення тимчасово відхиляються. Тексту повідомлень тут немає.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "message_thread_id": 6
+        }
+      },
+      "id": "5f7bac69-b668-401b-9dbb-b7418649bd83",
+      "name": "Ліміт: алерт у тему",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2304,
+        3264
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000027",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<DIALOGS_DATA_TABLE_ID>"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "group_message_id",
+              "keyValue": "={{ $json.replyToId }}"
+            }
+          ]
+        },
+        "limit": 1
+      },
+      "id": "631de82c-7800-4ffd-9152-4055084aa3d3",
+      "name": "Відповідь: знайти діалог",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1024,
+        3504
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const R = $('Маршрутизатор').first().json;\nconst row = $input.first().json || {};\nconst text = String(R.text || '').slice(0, 4000);\nconst esc = (v) => String(v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);\nif (!text.trim()) return [];\nconst vid = String(row.visitor_chat_id == null ? '' : row.visitor_chat_id);\nconst found = /^-?\\d{1,15}$/.test(vid) && Number.isFinite(Number(row.group_message_id)) && Number(row.group_message_id) === Number(R.replyToId);\nif (!found) return [{ json: { notFound: true, chatId: R.chatId, threadId: R.threadId, pavloMessageId: R.pavloMessageId, updateId: R.updateId } }];\nreturn [{ json: { notFound: false, visitorChatId: vid, text, sendText: esc(text), dialogId: String(row.dialog_id || ''), startCode: String(row.start_code || ''), groupMessageId: Number(row.group_message_id), pavloMessageId: R.pavloMessageId, chatId: R.chatId, threadId: R.threadId, updateId: R.updateId } }];\n"
+      },
+      "id": "0eaacb36-7b27-4028-bab2-cc1bd27807be",
+      "name": "Відповідь: розібрати",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        3504
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.visitorChatId }}",
+        "text": "={{ $json.sendText }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "013f84a4-6921-4d80-8972-5b1e5d5441b9",
+      "name": "Відповідь відвідувачу",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1536,
+        3504
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000028",
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Відповідь: розібрати').first().json.chatId }}",
+        "text": "✓ надіслано відвідувачу",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_notification": true,
+          "parse_mode": "HTML",
+          "reply_to_message_id": "={{ $('Відповідь: розібрати').first().json.pavloMessageId }}",
+          "message_thread_id": "={{ $('Відповідь: розібрати').first().json.threadId }}"
+        }
+      },
+      "id": "3db2fa3d-0739-4b3e-b46a-1b44a44ac592",
+      "name": "Відповідь: підтвердження",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1792,
+        3424
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000029",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const O = $('Відповідь: розібрати').first().json;\nconst raw = JSON.stringify($input.first().json || {}).toLowerCase();\nconst blocked = /forbidden|blocked by the user|user is deactivated|\\b403\\b/.test(raw);\nconst noteText = blocked\n  ? 'Відвідувач заблокував бота: відповідь не доставлено.'\n  : 'Не вдалося надіслати відповідь відвідувачу. Спробуйте ще раз або напишіть йому напряму.';\nreturn [{ json: { blocked, noteText, visitorChatId: O.visitorChatId, pavloMessageId: O.pavloMessageId, chatId: O.chatId, threadId: O.threadId } }];\n"
+      },
+      "id": "6c1f8b44-b59d-4ee9-9c8f-1c1311872f3f",
+      "name": "Відповідь: підсумок помилки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        3616
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000004",
+              "leftValue": "={{ String($json.blocked === true) }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "true"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "8a741465-8dfe-4fe4-bf1c-852c2a047087",
+      "name": "Заблоковано?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2048,
+        3616
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<DIALOGS_DATA_TABLE_ID>"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "visitor_chat_id",
+              "keyValue": "={{ $json.visitorChatId }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "status",
+              "id": "status",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "status": "blocked"
+          }
+        },
+        "options": {}
+      },
+      "id": "e7a70f09-364e-4bc0-bda1-38638baaafcd",
+      "name": "Діалог: позначити заблокованим",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2304,
+        3568
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Відповідь: підсумок помилки').first().json.chatId }}",
+        "text": "={{ $('Відповідь: підсумок помилки').first().json.noteText }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "reply_to_message_id": "={{ $('Відповідь: підсумок помилки').first().json.pavloMessageId }}",
+          "message_thread_id": "={{ $('Відповідь: підсумок помилки').first().json.threadId }}"
+        }
+      },
+      "id": "e4ed3957-387d-478c-9a3f-54930dc86d1d",
+      "name": "Відповідь: не доставлено",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2560,
+        3616
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000030",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const R = $('Маршрутизатор').first().json;\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\nconst ts = new Date(now).toLocaleString('sv-SE', { timeZone: 'Europe/Kyiv' });\nconst markDone = (id) => {\n  if (typeof id !== 'number') return;\n  try {\n    const m = (sd.relayDone && typeof sd.relayDone === 'object' && !Array.isArray(sd.relayDone)) ? sd.relayDone : {};\n    m[id] = now;\n    for (const k of Object.keys(m)) { if (typeof m[k] !== 'number' || now - m[k] > 3600000) delete m[k]; }\n    const ks = Object.keys(m);\n    if (ks.length > 300) { ks.sort((a, b) => m[a] - m[b]); for (const k of ks.slice(0, ks.length - 300)) delete m[k]; }\n    sd.relayDone = m;\n  } catch (err) { /* never block the log */ }\n};\nlet row;\nif (R.route === 'relay_in') {\n  const D = $('Діалог: рішення').first().json;\n  const isNew = D.verdict === 'new';\n  row = { ts, dialog_id: isNew ? $('Розібрати заявку').first().json.leadId : D.dialogId, direction: 'in', visitor_name: D.name, username: D.username ? '@' + D.username : '', start_code: D.startCode, text_len: D.textLen, status: isNew ? 'new' : 'cont' };\n  markDone(R.updateId);\n} else {\n  const O = $('Відповідь: розібрати').first().json;\n  const failed = $('Відповідь: підсумок помилки').isExecuted;\n  const blocked = failed && $('Відповідь: підсумок помилки').first().json.blocked === true;\n  row = { ts, dialog_id: O.dialogId, direction: 'out', visitor_name: '', username: '', start_code: O.startCode, text_len: String(O.text).length, status: blocked ? 'blocked' : (failed ? 'failed' : 'sent') };\n  if (!failed || blocked) markDone(R.updateId);\n}\nreturn [{ json: row }];\n"
+      },
+      "id": "74714103-2a15-4ceb-b76e-f3dc53279cf5",
+      "name": "Діалоги: рядок журналу",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3216,
+        3008
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "<LEADS_SPREADSHEET_ID>"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Діалоги"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "ts",
+              "id": "ts",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "dialog_id",
+              "id": "dialog_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "direction",
+              "id": "direction",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "visitor_name",
+              "id": "visitor_name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "username",
+              "id": "username",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "start_code",
+              "id": "start_code",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "text_len",
+              "id": "text_len",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "status",
+              "id": "status",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "dialog_id": "={{ $json.dialog_id }}",
+            "direction": "={{ $json.direction }}",
+            "start_code": "={{ $json.start_code }}",
+            "status": "={{ $json.status }}",
+            "text_len": "={{ $json.text_len }}",
+            "ts": "={{ $json.ts }}",
+            "username": "={{ $json.username }}",
+            "visitor_name": "={{ $json.visitor_name }}"
+          }
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "bfb9ab1d-f3cf-4360-a4f2-e8024f58b3fe",
+      "name": "Діалоги: журнал",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3472,
+        3008
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "",
+          "name": "<YOUR_GOOGLEAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000005",
+              "leftValue": "={{ $json.source ?? '' }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "site"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "fb421228-8c86-4dc9-b3c9-110fc4bddaa6",
+      "name": "Форму прийнято?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        768,
+        2048
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst now = Date.now();\ntry {\n  if (typeof sd.formDropAlertAt === 'number' && now - sd.formDropAlertAt < 30 * 60000) return [];\n  sd.formDropAlertAt = now;\n} catch (err) { /* alert anyway */ }\nreturn [{ json: { text: '⚠️ Форма сайту: заявку відхилено на вході (невірний секрет, ліміт 30 на годину, дубль за 10 хвилин або некоректний формат). Дані заявки не показано. Перевірте надходження форми, якщо це не спам.', chatId: '<TELEGRAM_GROUP_CHAT_ID>', threadId: 6 } }];\n"
+      },
+      "id": "573bbc63-fedd-44d6-97c5-5aef49066f77",
+      "name": "Форма: відхилено",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        2160
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "message_thread_id": "={{ $json.threadId }}"
+        }
+      },
+      "id": "e2f76608-9a01-4353-9ce7-a8d0e6ae50b8",
+      "name": "Форма: алерт у тему",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1280,
+        2160
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000031",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nconst esc = (v) => String(v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);\nif (j.source !== 'site' && j.source !== 'telegram_bot') return [];\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\ntry {\n  if (typeof sd.badParseAlertAt === 'number' && now - sd.badParseAlertAt < 30 * 60000) return [];\n  sd.badParseAlertAt = now;\n} catch (err) { /* alert anyway */ }\nreturn [{ json: { text: esc(j.alertText || '⚠️ Заявку не розібрано.'), chatId: '<TELEGRAM_GROUP_CHAT_ID>', threadId: 6 } }];\n"
+      },
+      "id": "7a97762a-4cce-4dad-ab07-7b7912613b15",
+      "name": "Розбір: алерт?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "message_thread_id": "={{ $json.threadId }}"
+        }
+      },
+      "id": "2e6cb913-65e9-4e9c-abaf-eb5a8dd9cfe2",
+      "name": "Розбір: алерт у тему",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1808,
+        640
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000032",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "relay_start"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "відвідувач start"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "relay_in"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "відвідувач текст"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "relay_out"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "відповідь спеціаліста"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "visitor_hint"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "підказка відвідувачу"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "callback_denied"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "чужий клік"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "33da9a00-5a65-462d-b75d-de4cfd40a93c",
+      "name": "Що надійшло (приймальня)",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        768,
+        2608
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000010",
+              "leftValue": "={{ String($json.notFound !== true) }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "true"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "652cc695-6cc4-43c5-a2a7-6582a0562756",
+      "name": "Відповідь: діалог знайдено?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1408,
+        3376
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nconst sd = $getWorkflowStaticData('global');\nconst now = Date.now();\ntry {\n  const m = (sd.relayNotFoundAt && typeof sd.relayNotFoundAt === 'object' && !Array.isArray(sd.relayNotFoundAt)) ? sd.relayNotFoundAt : {};\n  const key = String(j.threadId);\n  if (typeof m[key] === 'number' && now - m[key] < 30000) return [];\n  m[key] = now;\n  for (const k of Object.keys(m)) { if (typeof m[k] !== 'number' || now - m[k] > 3600000) delete m[k]; }\n  sd.relayNotFoundAt = m;\n} catch (err) { /* hint anyway */ }\nreturn [{ json: { chatId: j.chatId, threadId: j.threadId, pavloMessageId: j.pavloMessageId, text: 'Це повідомлення не з бота або діалог застарів, відповідь не надіслано.' } }];\n"
+      },
+      "id": "289c5c2b-e882-44ad-815e-6f0704fe09f8",
+      "name": "Відповідь: підказка (не знайдено)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1664,
+        3264
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "reply_to_message_id": "={{ $json.pavloMessageId }}",
+          "message_thread_id": "={{ $json.threadId }}"
+        }
+      },
+      "id": "18fff4d0-6657-4013-850f-de513303a309",
+      "name": "Відповідь: не знайдено",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1920,
+        3264
+      ],
+      "webhookId": "00000000-0000-4000-a000-000000000033",
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "<YOUR_TELEGRAMAPI_CREDENTIAL>"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram: повідомлення та кнопки": {
+      "main": [
+        [
+          {
+            "node": "Маршрутизатор",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Маршрутизатор": {
+      "main": [
+        [
+          {
+            "node": "Що надійшло",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Що надійшло (приймальня)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Що надійшло": {
+      "main": [
+        [
+          {
+            "node": "Прочитати власника",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Розібрати заявку",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Довідка",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Бот: привітання",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Візит: відповісти на кнопку",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Журнал: записати дію": {
+      "main": [
+        [
+          {
+            "node": "Прочитати взяття по заявці",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Прочитати взяття по заявці": {
+      "main": [
+        [
+          {
+            "node": "Визначити переможця",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Визначити переможця": {
+      "main": [
+        [
+          {
+            "node": "Відповісти на натискання",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповісти на натискання": {
+      "main": [
+        [
+          {
+            "node": "Що оновити в картці",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Що оновити в картці": {
+      "main": [
+        [
+          {
+            "node": "Картка: в роботі",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Картка: закрита",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Розібрати заявку": {
+      "main": [
+        [
+          {
+            "node": "Заявку розібрано?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Заявку розібрано?": {
+      "main": [
+        [
+          {
+            "node": "Журнал: записати заявку",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Підказка щодо формату",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Розбір: алерт?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пробна заявка (запуск вручну)": {
+      "main": [
+        [
+          {
+            "node": "Зразок повідомлення (синтетика)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Зразок повідомлення (синтетика)": {
+      "main": [
+        [
+          {
+            "node": "Маршрутизатор",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Розклад: кожні 30 хвилин": {
+      "main": [
+        [
+          {
+            "node": "Налаштування і час",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Налаштування і час": {
+      "main": [
+        [
+          {
+            "node": "Прочитати заявки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Прочитати заявки": {
+      "main": [
+        [
+          {
+            "node": "Прочитати взяття",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Прочитати взяття": {
+      "main": [
+        [
+          {
+            "node": "Зібрати звіти",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Прочитати власника": {
+      "main": [
+        [
+          {
+            "node": "Перевірити права",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Перевірити права": {
+      "main": [
+        [
+          {
+            "node": "Дозволено?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Дозволено?": {
+      "main": [
+        [
+          {
+            "node": "Журнал: записати дію",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Відмова: відповісти",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Картка в тему": {
+      "main": [
+        [
+          {
+            "node": "Від відвідувача?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Від відвідувача?": {
+      "main": [
+        [
+          {
+            "node": "Бот: підтвердження",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Зібрати звіти": {
+      "main": [
+        [
+          {
+            "node": "Додати Telegram у дайджест",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Додати Telegram у дайджест": {
+      "main": [
+        [
+          {
+            "node": "Надіслати в тему",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Візит: відповісти на кнопку": {
+      "main": [
+        [
+          {
+            "node": "Візит: крок",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Візит: крок": {
+      "main": [
+        [
+          {
+            "node": "Візит: питання 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Візит: питання 3",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Візит: передаю",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Візит: зібрати заявку": {
+      "main": [
+        [
+          {
+            "node": "Заявку прийнято?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Заявку прийнято?": {
+      "main": [
+        [
+          {
+            "node": "Розібрати заявку",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Візит: ліміт",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Візит: передаю": {
+      "main": [
+        [
+          {
+            "node": "Візит: зібрати заявку",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Помилка у воркфлоу": {
+      "main": [
+        [
+          {
+            "node": "Алерт у тему помилок",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Сайт: вебхук форми": {
+      "main": [
+        [
+          {
+            "node": "Сайт: прийняти заявку",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Що надійшло (приймальня)": {
+      "main": [
+        [
+          {
+            "node": "Бот: привітання (relay)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Діалог: знайти відкритий",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Відповідь: знайти діалог",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Бот: підказка",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Кнопка: чужий клік",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалог: знайти відкритий": {
+      "main": [
+        [
+          {
+            "node": "Діалог: рішення",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалог: рішення": {
+      "main": [
+        [
+          {
+            "node": "Діалог: що робити",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалог: що робити": {
+      "main": [
+        [
+          {
+            "node": "Розібрати заявку",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Продовження: надіслати",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ліміт: відповісти відвідувачу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Журнал: записати заявку": {
+      "main": [
+        [
+          {
+            "node": "Діалог через бота?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалог через бота?": {
+      "main": [
+        [
+          {
+            "node": "Картка діалогу",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Картка в тему",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Картка діалогу": {
+      "main": [
+        [
+          {
+            "node": "Діалог: зберегти зв'язок",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Картка діалогу (без профілю)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Картка діалогу (без профілю)": {
+      "main": [
+        [
+          {
+            "node": "Діалог: зберегти зв'язок",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Продовження: надіслати": {
+      "main": [
+        [
+          {
+            "node": "Діалог: зберегти зв'язок",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалог: зберегти зв'язок": {
+      "main": [
+        [
+          {
+            "node": "Діалог: новий?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалог: новий?": {
+      "main": [
+        [
+          {
+            "node": "Бот: діалог прийнято",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Діалоги: рядок журналу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Бот: діалог прийнято": {
+      "main": [
+        [
+          {
+            "node": "Діалоги: рядок журналу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалоги: рядок журналу": {
+      "main": [
+        [
+          {
+            "node": "Діалоги: журнал",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ліміт: відповісти відвідувачу": {
+      "main": [
+        [
+          {
+            "node": "Ліміт: потрібен алерт?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ліміт: потрібен алерт?": {
+      "main": [
+        [
+          {
+            "node": "Ліміт: алерт у тему",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь: знайти діалог": {
+      "main": [
+        [
+          {
+            "node": "Відповідь: розібрати",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь відвідувачу": {
+      "main": [
+        [
+          {
+            "node": "Відповідь: підтвердження",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Відповідь: підсумок помилки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь: підтвердження": {
+      "main": [
+        [
+          {
+            "node": "Діалоги: рядок журналу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь: підсумок помилки": {
+      "main": [
+        [
+          {
+            "node": "Заблоковано?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Заблоковано?": {
+      "main": [
+        [
+          {
+            "node": "Діалог: позначити заблокованим",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Відповідь: не доставлено",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Діалог: позначити заблокованим": {
+      "main": [
+        [
+          {
+            "node": "Відповідь: не доставлено",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь: не доставлено": {
+      "main": [
+        [
+          {
+            "node": "Діалоги: рядок журналу",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Пробний діалог (запуск вручну)": {
+      "main": [
+        [
+          {
+            "node": "Зразок діалогу (синтетика)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Зразок діалогу (синтетика)": {
+      "main": [
+        [
+          {
+            "node": "Маршрутизатор",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Сайт: прийняти заявку": {
+      "main": [
+        [
+          {
+            "node": "Форму прийнято?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Форму прийнято?": {
+      "main": [
+        [
+          {
+            "node": "Розібрати заявку",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Форма: відхилено",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Форма: відхилено": {
+      "main": [
+        [
+          {
+            "node": "Форма: алерт у тему",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Розбір: алерт?": {
+      "main": [
+        [
+          {
+            "node": "Розбір: алерт у тему",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь: розібрати": {
+      "main": [
+        [
+          {
+            "node": "Відповідь: діалог знайдено?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь: діалог знайдено?": {
+      "main": [
+        [
+          {
+            "node": "Відповідь відвідувачу",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Відповідь: підказка (не знайдено)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Відповідь: підказка (не знайдено)": {
+      "main": [
+        [
+          {
+            "node": "Відповідь: не знайдено",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
